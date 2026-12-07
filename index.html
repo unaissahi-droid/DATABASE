@@ -364,7 +364,9 @@ function assignment(){
   const ROLE=role==="certifier"?"Certifier":"Reviewer";
   const dayNames=SCHED.slice().sort((a,b)=>a-b).map(d=>DOWF[d]).join(" & ");
   let nx=TODAY_ISO;for(let i=0;i<8&&!SCHED.includes(dowOf(nx));i++)nx=isoLocal(new Date(isoD(nx).getTime()+864e5));
-  const pending=DATA.filter(r=>r.stage<7&&(!r.assign||r.certifier==="Belum ditugaskan"||r.reviewer==="Belum ditugaskan"));
+  const pendAll=DATA.filter(r=>r.stage<7&&(!r.assign||r.certifier==="Belum ditugaskan"||r.reviewer==="Belum ditugaskan"));
+  const isDoneA=r=>{const a=ASG[akey(r)]||{};return !!(a.certifier&&a.reviewer&&a.date)};
+  const pending=pendAll.filter(r=>!isDoneA(r)),doneA=pendAll.filter(isDoneA);
   const canSched=DB&&CANWRITE;
   const dsel=(i)=>`<select id="sd${i}" ${canSched?"":"disabled"}>${[1,2,3,4,5].map(d=>`<option value="${d}" ${SCHED[i]===d?"selected":""}>${DOWF[d]}</option>`).join("")}</select>`;
   const hm=`<div class="hmwrap"><table class="hm"><thead><tr><th class="nm">${ROLE}</th>${days.map(d=>`<th class="hd ${d===TODAY_ISO?"today":""}">${DOW[dowOf(d)]}<b>${+d.slice(8)}</b></th>`).join("")}</tr></thead><tbody>`+
@@ -385,7 +387,7 @@ function assignment(){
   const lvForm=!DB?`<p class="note" style="margin:0 0 10px">Pencatatan cuti hanya aktif di halaman Artifact, belum aktif di tampilan ini.</p>`:!CANWRITE?`<p class="note" style="margin:0 0 10px">Hanya anggota dengan akses Contributor ke atas yang bisa mengisi cuti.</p>`:
     `<div class="frm" style="margin-bottom:12px"><label>Nama<select id="lp">${everyone.map(n=>`<option ${n===asg.lp?"selected":""}>${esc(n)}</option>`).join("")}</select></label>
      <label>Dari<input type="date" id="lf" value="${asg.lf}"></label><label>Sampai<input type="date" id="lt" value="${asg.lt}"></label>
-     <label style="flex:1 1 160px">Catatan<input type="text" id="ln" maxlength="80" value="${esc(asg.ln)}" placeholder="opsional"></label><button class="btn pri" id="lvadd">Catat cuti</button></div>`;
+     <label style="flex:1 1 160px">Catatan<input type="text" id="ln" maxlength="80" value="${esc(asg.ln)}" placeholder="opsional"></label><button class="btn pri" id="lvadd">Catat cuti</button><span class="sub" id="lvmsg" style="flex-basis:100%">${esc(asg.lmsg||"Tanggal Dari dan Sampai boleh sama: dihitung 1 hari penuh.")}</span></div>`;
   const lvList=Object.keys(byP).length?Object.entries(byP).map(([p,l])=>`<div style="margin-bottom:10px"><b>${esc(p)}</b> <span class="sub">· ${l.length} hari</span><div class="chips" style="margin-top:4px">${l.map(x=>`<span class="chip" title="${esc(x.note||"")}">${DOW[dowOf(x.date)]} ${+x.date.slice(8)}${x.note?" · "+esc(x.note):""}${DB&&CANWRITE?`<button data-lvdel="${esc(lvKey(x.person,x.date))}" aria-label="Hapus cuti">✕</button>`:""}</span>`).join("")}</div></div>`).join(""):`<div class="empty" style="padding:10px">Belum ada cuti tercatat di ${monthLabel(ym)}.</div>`;
   const since=isoLocal(new Date(TODAY.getTime()-28*864e5));
   const groups={};DATA.filter(r=>r.assign&&r.assign>=since).forEach(r=>{(groups[r.assign]=groups[r.assign]||[]).push(r)});
@@ -395,7 +397,8 @@ function assignment(){
   return `<div style="display:flex;flex-direction:column;gap:14px">
   <div class="mbar"><div class="seg" id="roles"><button data-r="certifier" aria-pressed="${role==="certifier"}">Certifier</button><button data-r="reviewer" aria-pressed="${role==="reviewer"}">Reviewer</button></div>
     <div class="mbar" style="margin-left:auto"><button class="btn" id="mprev" aria-label="Bulan sebelumnya" ${ym<="2025-10"?"disabled":""}>‹</button><span class="mo">${monthLabel(ym)}</span><button class="btn" id="mnext" aria-label="Bulan berikutnya" ${ym>=TODAY_ISO.slice(0,7)?"disabled":""}>›</button></div></div>
-  <div class="panel"><h2>Menunggu assignment · ${pending.length} project</h2>${pendingList(pending,everyone,nx)}</div>
+  <div class="panel"><h2>Menunggu assignment · ${pending.length} project</h2>${pendingList(pending,everyone,nx,false)}</div>
+  ${doneA.length?`<div class="panel"><h2>Assignment selesai · ${doneA.length} project</h2><p class="note" style="margin:0 0 6px">Draf di dashboard, belum tentu sudah ada di Excel. Kirim Email dan Kalender dari sini, atau batalkan untuk memindahkannya kembali ke daftar menunggu.</p>${pendingList(doneA,everyone,nx,true)}</div>`:""}
   <div class="panel"><h2>Workload harian ${ROLE} · ${monthLabel(ym)}</h2>${hm}</div>
   <div class="panel"><h2>Rekap lama kerja ${monthLabel(ym)}</h2>${rc}
     <div class="frm" style="margin-top:12px"><button class="btn" id="exCopy">Salin rekap (Certifier + Reviewer)</button><button class="btn" id="exCsv">Unduh CSV</button><span class="sub" id="exMsg">${esc(asg.msg)}</span></div></div>
@@ -414,16 +417,26 @@ const OL_MAIL="https://outlook.office.com/mail/deeplink/compose";
 const OL_CAL="https://outlook.office.com/calendar/deeplink/compose";
 const qs=o=>Object.entries(o).map(([k,v])=>k+"="+encodeURIComponent(v)).join("&");
 const RN={certifier:"Certifier",reviewer:"Reviewer"};
+let SIG="",TT=0;
+function toast(m){let t=document.getElementById("toast");if(!t){t=document.createElement("div");t.id="toast";t.setAttribute("role","status");t.style.cssText="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink,#1a1a1a);color:var(--surface,#fff);padding:10px 18px;border-radius:10px;font-size:14px;box-shadow:0 6px 24px rgba(0,0,0,.25);z-index:50;max-width:90vw";document.body.appendChild(t)}
+  t.textContent="✓ "+m;t.style.display="block";clearTimeout(TT);TT=setTimeout(()=>{t.style.display="none"},3500)}
+const sigText=()=>"";
+const VERB={certifier:"certifying",reviewer:"reviewing"};
+const ASK="\n\nshould there's any questions, please dont hesitate to contact me."+"";
 function asgText(r,role){
   const dl=role==="reviewer"?"Deadline reviewer ke certifier: "+fmt(r.revDl):"Deadline keputusan sertifikasi: "+fmt(r.decisionDl);
-  return `Halo ${r[role]},\n\nBerikut assignment ${RN[role]} untuk project:\n- Client: ${r.client}\n- No Project: ${r.no}\n- Program: ${r.program}\n- Responsible Office: ${r.office}\n- Jenis inspeksi: ${r.type}\n- Tanggal audit: ${fmt(r.start)} - ${fmt(r.end)}\n- Tanggal assignment: ${fmt(r.assign)}\n- ${dl}\n\nMohon konfirmasi penerimaan. Terima kasih.`;
+  return `Dear Team,\n\nhereby we would like to assign you for ${VERB[role]} this project.\n\n- Client: ${r.client}\n- Project No: ${r.no}\n- Program: ${r.program}\n- Responsible Office: ${r.office}\n- Inspection type: ${r.type}\n- Audit date: ${fmt(r.start)} - ${fmt(r.end)}\n- Assignment date: ${fmt(r.assign)}\n- ${dl}\n\nkindly to submit it on time due to avoid any miss actions in the further time.${ASK}${sigText()}`;
+}
+function calText(r,role){
+  const dl=role==="reviewer"?"Deadline reviewer ke certifier: "+fmt(r.revDl):"Deadline keputusan sertifikasi: "+fmt(r.decisionDl);
+  return `Dear Team,\n\nhereby we would like to set you reminder regarding the deadline process ${role==="reviewer"?"review":"certification"} from your side.\n\n- Client: ${r.client}\n- Project No: ${r.no}\n- ${dl}\n\nkindly to submit it on time due to avoid any miss actions in the further time.${ASK}${sigText()}`;
 }
 const offBtn=(label,why)=>`<span class="btn" style="opacity:.45;cursor:not-allowed" title="${esc(why)}">${label}</span>`;
-function pendingList(pending,everyone,nx){
+function pendingList(pending,everyone,nx,isDone){
   if(!pending.length)return '<div class="empty" style="padding:10px">Semua project berjalan sudah ditugaskan.</div>';
   const edit=DB&&CANWRITE;
   const load=(n,rl)=>DATA.filter(r=>r.stage<7&&r[rl]===n).length;
-  return `<p class="note" style="margin:0 0 10px">Pilih Certifier, Reviewer, dan tanggal assignment di sini, lalu kirim lewat Email dan Kalender Outlook. Pilihan tersimpan di dashboard sebagai draf. Excel induk tetap perlu diisi manual, dan setelah Excel terbaru dimuat project ini pindah ke riwayat.${edit?"":" Hanya anggota dengan akses Contributor ke atas yang bisa memilih."}</p>`+
+  return (isDone?"":`<p class="note" style="margin:0 0 10px">Pilih Certifier, Reviewer, dan tanggal assignment di sini, lalu kirim lewat Email dan Kalender Outlook. Pilihan tersimpan di dashboard sebagai draf. Excel induk tetap perlu diisi manual, dan setelah Excel terbaru dimuat project ini pindah ke riwayat.${edit?"":" Hanya anggota dengan akses Contributor ke atas yang bisa memilih."}</p>`)+
   pending.map(r=>{
     const a=ASG[akey(r)]||{},k=esc(akey(r));
     const e={...r,certifier:a.certifier||r.certifier,reviewer:a.reviewer||r.reviewer,assign:a.date||r.assign||nx};
@@ -432,7 +445,7 @@ function pendingList(pending,everyone,nx){
       return `<select data-ak="${k}" data-af="${rl}" ${edit?"":"disabled"}><option value="">pilih</option>${names.map(n=>`<option value="${esc(n)}" ${n===cur?"selected":""}>${esc(n)} · ${load(n,rl)} aktif</option>`).join("")}</select>`};
     return `<div style="padding:12px 0;border-bottom:1px solid var(--line)"><b>${esc(r.client)}</b><div class="sub">${esc(r.no)} · ${esc(r.program)} · ${esc(r.office)} · ${STAGES[r.stage-1]}</div>
     <div class="frm" style="margin:8px 0"><label>Certifier${sel("certifier",e.certifier)}</label><label>Reviewer${sel("reviewer",e.reviewer)}</label><label>Tanggal assignment<input type="date" data-ak="${k}" data-af="date" value="${esc(e.assign)}" ${edit?"":"disabled"}></label></div>
-    <div style="display:flex;gap:18px;flex-wrap:wrap"><div><span class="sub">Certifier</span> ${sendBtns(e,"certifier")}</div><div><span class="sub">Reviewer</span> ${sendBtns(e,"reviewer")}</div></div></div>`}).join("");
+    <div style="display:flex;gap:18px;flex-wrap:wrap"><div><span class="sub">Certifier</span> ${sendBtns(e,"certifier")}</div><div><span class="sub">Reviewer</span> ${sendBtns(e,"reviewer")}</div>${isDone&&edit?`<button class="btn" data-undo="${k}">Batalkan assignment</button>`:""}</div></div>`}).join("");
 }
 function sendBtns(r,role0){
   const role=role0||asg.role,name=r[role],em=emailOf(name);
@@ -440,7 +453,7 @@ function sendBtns(r,role0){
   if(!em)return offBtn("Email","Isi email "+name+" di panel Email tim")+" "+offBtn("Kalender","Isi email "+name+" di panel Email tim");
   const mail=OL_MAIL+"?"+qs({to:em,subject:`Assignment ${RN[role]}: ${r.client} (${r.no})`,body:asgText(r,role)});
   const dl0=role==="reviewer"?r.revDl:r.decisionDl,dl=dl0||r.assign;
-  const cal=dl?OL_CAL+"?"+qs({subject:`${dl0?"Deadline":"Assignment"} ${RN[role]}: ${r.client} (${r.no})`,body:asgText(r,role),startdt:dl+"T00:00:00",enddt:addD(dl,1)+"T00:00:00",allday:"true",to:em}):"";
+  const cal=dl?OL_CAL+"?"+qs({subject:`${dl0?"Deadline":"Assignment"} ${RN[role]}: ${r.client} (${r.no})`,body:calText(r,role),startdt:dl+"T00:00:00",enddt:addD(dl,1)+"T00:00:00",allday:"true",to:em}):"";
   return `<a class="btn" target="_blank" rel="noopener" href="${esc(mail)}">Email</a> `+(cal?`<a class="btn" target="_blank" rel="noopener" href="${esc(cal)}">Kalender</a>`:offBtn("Kalender","Deadline belum diisi di Excel"));
 }
 function batchBar(d,rows){
@@ -448,7 +461,7 @@ function batchBar(d,rows){
   const to=names.map(emailOf).filter(Boolean),miss=names.filter(n=>!emailOf(n));
   if(!to.length)return `<div style="padding:8px 14px" class="sub">Isi email ${RN[role]} di panel Email tim untuk mengirim assignment.</div>`;
   const subject=`Assignment ${RN[role]} ${DOWF[dowOf(d)]}, ${fmt(d)}`;
-  const mk=n=>"Halo tim,\n\nBerikut assignment "+RN[role]+" tanggal "+fmt(d)+":\n"+rows.slice(0,n).map(r=>`- ${r.client} (${r.no}) · ${r.program} · ${RN[role]}: ${r[role]}`).join("\n")+(n<rows.length?`\n- dan ${rows.length-n} project lainnya, lihat dashboard`:"")+"\n\nMohon konfirmasi penerimaan. Terima kasih.";
+  const mk=n=>"Dear Team,\n\nhereby we would like to assign you for "+VERB[role]+" these projects ("+fmt(d)+"):\n"+rows.slice(0,n).map(r=>`- ${r.client} (${r.no}) · ${r.program} · ${RN[role]}: ${r[role]}`).join("\n")+(n<rows.length?`\n- and ${rows.length-n} other projects, see dashboard`:"")+"\n\nkindly to submit it on time due to avoid any miss actions in the further time."+ASK+sigText();
   let n=rows.length,href;do{href=OL_MAIL+"?"+qs({to:to.join(","),subject,body:mk(n)});n--}while(href.length>1900&&n>0);
   return `<div style="padding:8px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><a class="btn" target="_blank" rel="noopener" href="${esc(href)}">Email batch ke ${to.length} ${RN[role]}</a>${miss.length?`<span class="sub">Belum ada email: ${esc(miss.join(", "))}</span>`:""}</div>`;
 }
@@ -479,12 +492,20 @@ function bindAssignment(){
     $("#lvadd").onclick=async()=>{
       const p=$("#lp").value,f=$("#lf").value,t2=$("#lt").value||f;if(!p||!f||t2<f)return;
       const ds=[];for(let d=f,i=0;d<=t2&&i<62;i++){if(dowOf(d)%6)ds.push(d);d=isoLocal(new Date(isoD(d).getTime()+864e5))}
-      try{await Promise.all(ds.map(d=>DB.doc("leave/"+lvKey(p,d)).set({person:p,date:d,note:asg.ln.slice(0,80)})));asg.ln=""}catch(e){asg.msg="Cuti gagal disimpan."}};
+      const lm=$("#lvmsg");
+      if(!ds.length){asg.lmsg="Tanggal yang dipilih jatuh di Sabtu atau Minggu, tidak dihitung sebagai cuti.";lm.textContent=asg.lmsg;return}
+      try{await Promise.all(ds.map(d=>DB.doc("leave/"+lvKey(p,d)).set({person:p,date:d,note:asg.ln.slice(0,80)})));asg.ln="";asg.lmsg="Cuti "+p+" tercatat: "+ds.length+" hari penuh."}catch(e){asg.lmsg="Cuti gagal disimpan."}
+      const l2=$("#lvmsg");l2&&(l2.textContent=asg.lmsg)};
   }
   document.querySelectorAll("[data-ak]").forEach(el=>el.onchange=async()=>{
-    const k=el.dataset.ak,f=el.dataset.af,cur=ASG[k]||{};
-    ASG[k]={...cur,[f]:el.value};rr();
-    try{await DB.doc("assign/"+k).set(ASG[k])}catch(e){}});
+    const k=el.dataset.ak,f=el.dataset.af,cur=ASG[k]||{},was=!!(cur.certifier&&cur.reviewer&&cur.date);
+    const nw={...cur,[f]:el.value};
+    if(!nw.date){const di=document.querySelector('input[data-af="date"][data-ak="'+k+'"]');if(di&&di.value)nw.date=di.value}
+    const now=!!(nw.certifier&&nw.reviewer&&nw.date);
+    ASG[k]=nw;rr();
+    if(now&&!was)toast("Assignment completed. Project dipindah dari daftar menunggu.");
+    try{await DB.doc("assign/"+k).set(nw)}catch(e){}});
+  document.querySelectorAll("[data-undo]").forEach(b=>b.onclick=async()=>{const k=b.dataset.undo;delete ASG[k];rr();try{await DB.doc("assign/"+k).delete()}catch(e){}});
   const es=$("#emsave");
   if(es){es.onclick=async()=>{const p=$("#ep").value,e=$("#em").value.trim().toLowerCase(),m=$("#emmsg");
     if(!okMail(e)){asg.emsg="Format email belum benar.";m.textContent=asg.emsg;return}
